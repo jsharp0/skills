@@ -353,10 +353,6 @@ interface ProductFilters {
       <div class="loading">Loading products...</div>
     }
 
-    @if (error()) {
-      <div class="error">{{ error() }}</div>
-    }
-
     <div class="products">
       @for (product of products(); track product.id) {
         <div class="product-card">
@@ -409,25 +405,14 @@ export class ProductsComponent {
   );
 
   isLoading = signal(false);
-  error = signal<string | null>(null);
 
   // Load products reactively based on filters
   products = toSignal(
     toObservable(this.filters).pipe(
       debounceTime(300),
-      tap(() => {
-        this.isLoading.set(true);
-        this.error.set(null);
-      }),
-      switchMap(filters =>
-        this.productService.getProducts(filters).pipe(
-          catchError(err => {
-            this.error.set(err.message);
-            return of([]);
-          }),
-          finalize(() => this.isLoading.set(false))
-        )
-      )
+      tap(() => this.isLoading.set(true)),
+      switchMap(filters => this.productService.getProducts(filters)), // Service handles errors
+      finalize(() => this.isLoading.set(false))
     ),
     { initialValue: [] }
   );

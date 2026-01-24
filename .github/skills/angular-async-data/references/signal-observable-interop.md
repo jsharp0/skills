@@ -72,16 +72,35 @@ const user = toSignal(user$, {
 
 ### Handling Errors
 
+**Best Practice:** Handle errors in services, not in components.
+
 ```typescript
+// ❌ DON'T: Handle errors in component
 const data = toSignal(
   http.get('/api/data').pipe(
     catchError(error => {
       console.error('Failed to load data:', error);
-      return of([]); // Return fallback value
+      return of([]);
     })
   ),
   { initialValue: [] }
 );
+
+// ✅ DO: Let service handle errors
+@Injectable({ providedIn: 'root' })
+export class DataService {
+  getData(): Observable<Data[]> {
+    return this.http.get<Data[]>('/api/data').pipe(
+      catchError(error => {
+        console.error('Failed to load data:', error);
+        return of([]);
+      })
+    );
+  }
+}
+
+// Component stays clean
+const data = toSignal(this.dataService.getData(), { initialValue: [] });
 ```
 
 ### Managing Subscriptions
@@ -210,77 +229,69 @@ export class TimerComponent {
 <app-timer (tick)="onTick($event)" />
 ```
 
-## rxResource() - Advanced Signal-Observable Integration
+## Error Handling Best Practices
 
-**Note:** Experimental API (Angular 19). Subject to change.
+**Important:** Handle errors in services, not components. Services should return safe fallback values using `catchError()`.
 
-### Basic Usage
+### Service-Level Error Handling (Recommended)
 
 ```typescript
-import { rxResource } from '@angular/core/rxjs-interop';
+@Injectable({ providedIn: 'root' })
+export class UserService {
+  private http = inject(HttpClient);
 
+  // Service handles errors and returns null on failure
+  getUser(id: number): Observable<User | null> {
+    return this.http.get<User>(`/api/users/${id}`).pipe(
+      retry(2), // Retry twice before failing
+      catchError(error => {
+        console.error(`Failed to load user ${id}:`, error);
+        return of(null); // Return null on error
+      })
+    );
+  }
+
+  // Service returns empty array on error
+  getUsers(): Observable<User[]> {
+    return this.http.get<User[]>('/api/users').pipe(
+      catchError(error => {
+        console.error('Failed to load users:', error);
+        return of([]); // Return empty array on error
+      })
+    );
+  }
+}
+
+// Component stays simple - no error handling needed
 export class UserComponent {
   userId = input.required<number>();
 
-  user = rxResource({
-    request: this.userId,
-    loader: ({ request: id }) => this.userService.getUser(id)
-  });
-
-  // Built-in signals:
-  // user.value() → User | undefined
-  // user.isLoading() → boolean
-  // user.error() → unknown
-  // user.status() → 'idle' | 'loading' | 'error' | 'success'
+  user = toSignal(
+    toObservable(this.userId).pipe(
+      switchMap(id => this.userService.getUser(id))
+    ),
+    { initialValue: null }
+  );
 }
 ```
 
-### With Dependencies
-
-```typescript
-export class PostsComponent {
-  userId = input.required<number>();
-  category = signal('all');
-
-  posts = rxResource({
-    request: computed(() => ({
-      userId: this.userId(),
-      category: this.category()
-    })),
-    loader: ({ request }) =>
-      this.postService.getPosts(request.userId, request.category)
-  });
-
-  // Automatically refetches when userId or category changes
-}
-```
-
-### With Error Handling
-
-```typescript
-posts = rxResource({
-  request: this.filters,
-  loader: ({ request }) =>
-    this.postService.getPosts(request).pipe(
-      retry(3),
-      catchError(error => {
-        console.error('Failed to load posts:', error);
-        return of([]); // Return empty array on error
-      })
-    )
-});
-```
-
-### Manual Reload
+### Manual Reload Pattern
 
 ```typescript
 export class DataComponent {
-  refreshTrigger = signal(0);
+  private dataService = inject(DataService);
 
-  data = rxResource({
-    request: this.refreshTrigger,
-    loader: () => this.dataService.getData()
-  });
+  refreshTrigger = signal(0);
+  isLoading = signal(false);
+
+  data = toSignal(
+    toObservable(this.refreshTrigger).pipe(
+      tap(() => this.isLoading.set(true)),
+      switchMap(() => this.dataService.getData()), // Service handles errors
+      finalize(() => this.isLoading.set(false))
+    ),
+    { initialValue: [] }
+  );
 
   refresh() {
     this.refreshTrigger.update(v => v + 1);

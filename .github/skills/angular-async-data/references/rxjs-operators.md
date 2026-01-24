@@ -395,67 +395,89 @@ const search = toSignal(
 
 ### catchError - Handle Errors Gracefully
 
+**Best Practice:** Use `catchError` in services, not components.
+
 ```typescript
-// Return fallback value on error
+// ✅ CORRECT: Error handling in service
+@Injectable({ providedIn: 'root' })
+export class DataService {
+  getData(): Observable<Item[]> {
+    return this.http.get<Item[]>('/api/data').pipe(
+      catchError(error => {
+        console.error('Failed to load data:', error);
+        return of([]); // Return empty array on error
+      })
+    );
+  }
+
+  // Return error state for operations that need notification
+  saveItem(item: Item): Observable<{ success: boolean; error?: string }> {
+    return this.http.post<Item>('/api/items', item).pipe(
+      map(() => ({ success: true })),
+      catchError(error => of({ success: false, error: error.message }))
+    );
+  }
+}
+
+// Component stays clean
+export class MyComponent {
+  data = toSignal(this.dataService.getData(), { initialValue: [] });
+}
+
+// ❌ WRONG: Error handling in component
 const data = toSignal(
-  this.api.getData().pipe(
-    catchError(error => {
-      console.error('Failed to load data:', error);
-      return of([]); // Return empty array
-    })
+  this.http.get('/api/data').pipe(
+    catchError(() => of([])) // Don't do this in component!
   ),
   { initialValue: [] }
-);
-
-// Rethrow after logging
-const data$ = this.api.getData().pipe(
-  catchError(error => {
-    this.logError(error);
-    return throwError(() => error);
-  })
-);
-
-// Return error info
-const result = toSignal(
-  this.api.getData().pipe(
-    map(data => ({ data, error: null })),
-    catchError(error => of({ data: null, error: error.message }))
-  ),
-  { initialValue: { data: null, error: null } }
 );
 ```
 
 ### retry - Retry on Error
 
+**Best Practice:** Use `retry` in services for resilient API calls.
+
 ```typescript
-// Retry up to 3 times
-const data = toSignal(
-  this.api.getData().pipe(
-    retry(3),
-    catchError(() => of([]))
-  ),
-  { initialValue: [] }
-);
+// ✅ CORRECT: Retry in service
+@Injectable({ providedIn: 'root' })
+export class DataService {
+  getData(): Observable<Item[]> {
+    return this.http.get<Item[]>('/api/data').pipe(
+      retry(3), // Retry up to 3 times
+      catchError(error => {
+        console.error('Failed after 3 retries:', error);
+        return of([]);
+      })
+    );
+  }
 
-// Retry with delay
-const dataWithDelay = toSignal(
-  this.api.getData().pipe(
-    retry({
-      count: 3,
-      delay: 1000 // Wait 1 second between retries
-    }),
-    catchError(() => of([]))
-  ),
-  { initialValue: [] }
-);
+  // Retry with delay (useful for rate limits)
+  getWithDelay(): Observable<Item[]> {
+    return this.http.get<Item[]>('/api/data').pipe(
+      retry({
+        count: 3,
+        delay: 1000 // Wait 1 second between retries
+      }),
+      catchError(() => of([]))
+    );
+  }
 
-// Exponential backoff
-const exponential = this.api.getData().pipe(
-  retry({
-    count: 5,
-    delay: (error, retryCount) => timer(Math.pow(2, retryCount) * 1000)
-  })
-);
+  // Exponential backoff for critical operations
+  getCriticalData(): Observable<Item[]> {
+    return this.http.get<Item[]>('/api/data').pipe(
+      retry({
+        count: 5,
+        delay: (error, retryCount) => timer(Math.pow(2, retryCount) * 1000)
+      }),
+      catchError(() => of([]))
+    );
+  }
+}
+
+// Component uses service
+export class MyComponent {
+  data = toSignal(this.dataService.getData(), { initialValue: [] });
+}
 ```
 
 ## Utility Operators
@@ -559,31 +581,38 @@ const results = toSignal(
 );
 ```
 
-### Retry with Loading State
+### Loading State Pattern
 
 ```typescript
-isLoading = signal(false);
-error = signal<string | null>(null);
+// Service handles retry and errors
+@Injectable({ providedIn: 'root' })
+export class DataService {
+  getData(): Observable<Item[]> {
+    return this.http.get<Item[]>('/api/data').pipe(
+      retry({ count: 3, delay: 1000 }),
+      catchError(error => {
+        console.error('Failed to load data:', error);
+        return of([]);
+      })
+    );
+  }
+}
 
-data = toSignal(
-  this.trigger$.pipe(
-    tap(() => {
-      this.isLoading.set(true);
-      this.error.set(null);
-    }),
-    switchMap(() =>
-      this.api.getData().pipe(
-        retry({ count: 3, delay: 1000 }),
-        catchError(err => {
-          this.error.set(err.message);
-          return of([]);
-        }),
-        finalize(() => this.isLoading.set(false))
-      )
-    )
-  ),
-  { initialValue: [] }
-);
+// Component tracks loading state only
+export class MyComponent {
+  private dataService = inject(DataService);
+
+  isLoading = signal(false);
+
+  data = toSignal(
+    this.trigger$.pipe(
+      tap(() => this.isLoading.set(true)),
+      switchMap(() => this.dataService.getData()), // Service handles retry/errors
+      finalize(() => this.isLoading.set(false))
+    ),
+    { initialValue: [] }
+  );
+}
 ```
 
 ### Polling with Start/Stop

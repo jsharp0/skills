@@ -1,17 +1,18 @@
 ---
 name: Angular Async Data with Signals
-description: Handle asynchronous data retrieval in modern Angular (18+) using signals, rxResource, and RxJS. Use when implementing type-ahead search with debouncing and minimum character validation, loading state tracking, page-level search with query parameters, or converting observables to signals. Prioritizes readable code with low cognitive complexity.
+description: Handle asynchronous data retrieval in modern Angular (18+) using signals and RxJS. Use when implementing type-ahead search with debouncing and minimum character validation, loading state tracking, page-level search with query parameters, or converting observables to signals. Prioritizes readable code with low cognitive complexity and proper error handling in services.
 ---
 
 # Angular Async Data with Signals
 
-Modern Angular async data patterns using signals, rxResource, and RxJS interop for readable, maintainable code with minimal complexity.
+Modern Angular async data patterns using signals and RxJS interop for readable, maintainable code with minimal complexity.
 
 ## Core Philosophy (2025+)
 
 **Use Signals for:** Local state, UI reactivity, derived values
 **Use RxJS for:** Async operations, time-based operators (debounce, throttle), event streams
-**Bridge with:** `toSignal()`, `toObservable()`, `rxResource()`
+**Bridge with:** `toSignal()`, `toObservable()`
+**Error Handling:** Handle errors in services, not components (services return safe fallback values)
 
 > **Key Principle:** Convert observables to signals at the component boundary. Keep signals pure—never apply time-based operators directly to signals.
 
@@ -20,10 +21,10 @@ Modern Angular async data patterns using signals, rxResource, and RxJS interop f
 ### Pattern: Input Signal → RxJS Pipeline → Signal Result
 
 ```typescript
-import { Component, signal, computed } from '@angular/core';
+import { Component, signal, inject } from '@angular/core';
 import { FormControl, ReactiveFormsModule } from '@angular/forms';
 import { toSignal } from '@angular/core/rxjs-interop';
-import { debounceTime, distinctUntilChanged, filter, switchMap } from 'rxjs/operators';
+import { debounceTime, distinctUntilChanged, filter, switchMap, finalize } from 'rxjs/operators';
 
 @Component({
   selector: 'app-search',
@@ -41,11 +42,16 @@ import { debounceTime, distinctUntilChanged, filter, switchMap } from 'rxjs/oper
         @for (item of items; track item.id) {
           <li>{{ item.name }}</li>
         }
+        @empty {
+          <li>No results found</li>
+        }
       </ul>
     }
   `
 })
 export class SearchComponent {
+  private searchService = inject(SearchService);
+
   searchControl = new FormControl('');
   isLoading = signal(false);
 
@@ -55,17 +61,27 @@ export class SearchComponent {
       debounceTime(300),
       distinctUntilChanged(),
       filter(value => (value?.length ?? 0) >= 3), // Only search with 3+ chars
-      switchMap(query => {
-        this.isLoading.set(true);
-        return this.searchService.search(query).pipe(
-          finalize(() => this.isLoading.set(false))
-        );
-      })
+      tap(() => this.isLoading.set(true)),
+      switchMap(query => this.searchService.search(query)), // Service handles errors
+      finalize(() => this.isLoading.set(false))
     ),
     { initialValue: [] }
   );
+}
 
-  constructor(private searchService: SearchService) {}
+// Service with error handling
+@Injectable({ providedIn: 'root' })
+export class SearchService {
+  private http = inject(HttpClient);
+
+  search(query: string): Observable<Item[]> {
+    return this.http.get<Item[]>(`/api/search?q=${query}`).pipe(
+      catchError(error => {
+        console.error('Search failed:', error);
+        return of([]); // Return empty array on error
+      })
+    );
+  }
 }
 ```
 
@@ -75,60 +91,7 @@ export class SearchComponent {
 - ✅ `switchMap()` cancels previous requests automatically
 - ✅ Signal tracks loading state separately
 - ✅ `toSignal()` bridges RxJS → Signal at component boundary
-
-### Alternative: Using rxResource (Experimental)
-
-```typescript
-import { Component, signal } from '@angular/core';
-import { rxResource } from '@angular/core/rxjs-interop';
-import { debounceTime, distinctUntilChanged, filter } from 'rxjs/operators';
-
-@Component({
-  selector: 'app-search',
-  standalone: true,
-  template: `
-    <input [(ngModel)]="searchQuery" placeholder="Type at least 3 characters..." />
-
-    @if (searchResults.isLoading()) {
-      <div>Loading...</div>
-    }
-
-    @if (searchResults.value(); as items) {
-      <ul>
-        @for (item of items; track item.id) {
-          <li>{{ item.name }}</li>
-        }
-      </ul>
-    }
-
-    @if (searchResults.error()) {
-      <div>Error: {{ searchResults.error().message }}</div>
-    }
-  `
-})
-export class SearchComponent {
-  searchQuery = signal('');
-
-  // rxResource automatically provides isLoading, value, error, and status
-  searchResults = rxResource({
-    request: this.searchQuery,
-    loader: ({ request: query }) => {
-      if (query.length < 3) return of([]);
-
-      return this.searchService.search(query);
-    }
-  });
-
-  constructor(private searchService: SearchService) {}
-}
-```
-
-**Benefits of rxResource:**
-- ✅ Built-in `isLoading()`, `value()`, `error()` signals
-- ✅ Automatic request cancellation when `request` signal changes
-- ✅ No manual subscription management
-
-**Note:** rxResource is experimental as of Angular 19. API may change.
+- ✅ Service handles errors and returns empty array on failure
 
 ## Page-Level Search with Query Parameters
 
@@ -193,12 +156,9 @@ export class GridComponent {
   data = toSignal(
     toObservable(this.queryParams).pipe(
       debounceTime(300), // Debounce param changes
-      switchMap(params => {
-        this.isLoading.set(true);
-        return this.dataService.getData(params).pipe(
-          finalize(() => this.isLoading.set(false))
-        );
-      })
+      tap(() => this.isLoading.set(true)),
+      switchMap(params => this.dataService.getData(params)), // Service handles errors
+      finalize(() => this.isLoading.set(false))
     ),
     { initialValue: [] }
   );
@@ -253,13 +213,11 @@ export class GridComponent {
       const params = this.queryParams();
 
       this.isLoading.set(true);
-      this.dataService.getData(params).subscribe({
-        next: data => {
-          this.data.set(data);
-          this.isLoading.set(false);
-        },
-        error: () => this.isLoading.set(false)
+      this.dataService.getData(params).subscribe(data => {
+        this.data.set(data);
+        this.isLoading.set(false);
       });
+      // No error handling needed - service handles it
     });
   }
 }
@@ -272,7 +230,27 @@ export class GridComponent {
 
 ## Loading State Patterns
 
-### Pattern 1: Simple Signal
+### Pattern 1: Simple Signal with Reactive Data
+
+```typescript
+export class DataComponent {
+  private dataService = inject(DataService);
+
+  isLoading = signal(false);
+
+  // Service handles errors and returns fallback values
+  data = toSignal(
+    this.trigger$.pipe(
+      tap(() => this.isLoading.set(true)),
+      switchMap(() => this.dataService.getData()),
+      finalize(() => this.isLoading.set(false))
+    ),
+    { initialValue: [] }
+  );
+}
+```
+
+### Pattern 2: Manual Load with Signal State
 
 ```typescript
 export class DataComponent {
@@ -281,36 +259,11 @@ export class DataComponent {
 
   loadData() {
     this.isLoading.set(true);
-    this.dataService.getData().subscribe({
-      next: data => {
-        this.data.set(data);
-        this.isLoading.set(false);
-      },
-      error: () => this.isLoading.set(false)
+    this.dataService.getData().subscribe(data => {
+      this.data.set(data);
+      this.isLoading.set(false);
     });
-  }
-}
-```
-
-### Pattern 2: Resource Status (with rxResource)
-
-```typescript
-export class DataComponent {
-  dataResource = rxResource({
-    request: this.refreshTrigger,
-    loader: () => this.dataService.getData()
-  });
-
-  // Built-in status signals:
-  // dataResource.isLoading() → boolean
-  // dataResource.value() → T | undefined
-  // dataResource.error() → unknown
-  // dataResource.status() → 'idle' | 'loading' | 'error' | 'success'
-
-  refreshTrigger = signal(0);
-
-  refresh() {
-    this.refreshTrigger.update(v => v + 1);
+    // No error handling needed - service handles it
   }
 }
 ```
@@ -336,24 +289,43 @@ export class DataComponent {
 
 ## Service Layer Patterns
 
-### Pattern 1: Service Returns Observables (Recommended)
+### Pattern: Service Returns Observables with Error Handling (Recommended)
 
 ```typescript
 @Injectable({ providedIn: 'root' })
 export class DataService {
   private http = inject(HttpClient);
 
-  // Services return Observables
+  // Service handles errors and returns safe fallback values
   search(query: string): Observable<Item[]> {
-    return this.http.get<Item[]>(`/api/search?q=${query}`);
+    return this.http.get<Item[]>(`/api/search?q=${query}`).pipe(
+      catchError(error => {
+        console.error('Search failed:', error);
+        return of([]); // Return empty array on error
+      })
+    );
   }
 
   getData(params: SearchParams): Observable<Item[]> {
-    return this.http.get<Item[]>('/api/items', { params: params as any });
+    return this.http.get<Item[]>('/api/items', { params: params as any }).pipe(
+      retry(2), // Retry failed requests twice
+      catchError(error => {
+        console.error('Failed to load data:', error);
+        return of([]); // Return empty array on error
+      })
+    );
+  }
+
+  // For operations that need error notification, return error state
+  saveData(item: Item): Observable<{ success: boolean; error?: string }> {
+    return this.http.post<Item>('/api/items', item).pipe(
+      map(() => ({ success: true })),
+      catchError(error => of({ success: false, error: error.message }))
+    );
   }
 }
 
-// Component converts to signals
+// Component stays simple - no error handling needed
 export class MyComponent {
   searchResults = toSignal(
     this.dataService.search('angular'),
@@ -362,13 +334,15 @@ export class MyComponent {
 }
 ```
 
-**Why:**
-- ✅ Services stay framework-agnostic
-- ✅ Easier to test
-- ✅ Components decide how to consume (signal, observable, promise)
-- ✅ Better composability with RxJS operators
+**Why handle errors in services:**
+- ✅ Components stay simple and focused on presentation
+- ✅ Consistent error handling across the application
+- ✅ Services can provide sensible fallback values
+- ✅ Easier to test (one place to test error scenarios)
+- ✅ No need for error state in every component
+- ✅ Services stay framework-agnostic and reusable
 
-### Pattern 2: Service with Signal Cache (Advanced)
+### Advanced: Service with Signal Cache and Error Handling
 
 ```typescript
 @Injectable({ providedIn: 'root' })
@@ -379,15 +353,23 @@ export class UserService {
   // Expose read-only signal
   users = this.cache.asReadonly();
 
-  getUser(id: number): Observable<User> {
+  getUser(id: number): Observable<User | null> {
     const cached = this.cache().get(id);
     if (cached) return of(cached);
 
     return this.http.get<User>(`/api/users/${id}`).pipe(
       tap(user => {
         this.cache.update(map => new Map(map).set(id, user));
+      }),
+      catchError(error => {
+        console.error(`Failed to load user ${id}:`, error);
+        return of(null); // Return null on error
       })
     );
+  }
+
+  clearCache() {
+    this.cache.set(new Map());
   }
 }
 ```
@@ -411,19 +393,45 @@ const debounced = toSignal(
 );
 ```
 
-### ❌ DON'T: Subscribe in templates
+### ❌ DON'T: Handle errors in components
 
 ```typescript
-// WRONG - causes memory leaks
-template: `{{ dataService.getData() | async }}`
+// WRONG - error handling in component
+results = toSignal(
+  this.searchControl.valueChanges.pipe(
+    switchMap(query =>
+      this.searchService.search(query).pipe(
+        catchError(() => of([])) // Don't do this in component!
+      )
+    )
+  ),
+  { initialValue: [] }
+);
 ```
 
-### ✅ DO: Convert to signals in component
+### ✅ DO: Handle errors in services
 
 ```typescript
-// CORRECT
-data = toSignal(this.dataService.getData(), { initialValue: [] });
-template: `{{ data() }}`
+// CORRECT - service handles errors
+@Injectable({ providedIn: 'root' })
+export class SearchService {
+  search(query: string): Observable<Item[]> {
+    return this.http.get<Item[]>(`/api/search?q=${query}`).pipe(
+      catchError(error => {
+        console.error('Search failed:', error);
+        return of([]);
+      })
+    );
+  }
+}
+
+// Component stays clean
+results = toSignal(
+  this.searchControl.valueChanges.pipe(
+    switchMap(query => this.searchService.search(query))
+  ),
+  { initialValue: [] }
+);
 ```
 
 ### ❌ DON'T: Mutate signal values
@@ -488,13 +496,16 @@ describe('SearchComponent', () => {
 → Use query parameters + `toSignal(route.queryParamMap)` + router navigation
 
 ### Simple Data Fetch
-→ Use `toSignal(http.get(...), { initialValue: [] })`
+→ Use `toSignal(service.getData(), { initialValue: [] })`
 
-### Complex Data with Status Tracking
-→ Use `rxResource()` (experimental) or manual signal + observable pattern
+### Loading State Tracking
+→ Use `signal(false)` + `tap()` to set true + `finalize()` to set false
 
 ### Service Layer
-→ Return `Observable<T>`, let components convert to signals
+→ Return `Observable<T>` with error handling (`catchError` + fallback values)
+
+### Error Handling
+→ Handle in services with `catchError()`, return safe fallback values
 
 ## Performance Tips
 
